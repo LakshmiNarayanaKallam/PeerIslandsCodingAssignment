@@ -1,0 +1,269 @@
+# Kubernetes namespace for the application
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: microapp
+  labels:
+    name: microapp
+    environment: production
+    app.kubernetes.io/name: microapp
+    app.kubernetes.io/instance: production
+    app.kubernetes.io/version: "1.0.0"
+    app.kubernetes.io/component: namespace
+    app.kubernetes.io/part-of: microservices-platform
+    app.kubernetes.io/managed-by: kubernetes
+  annotations:
+    description: "Namespace for MicroApp microservice application"
+---
+# ConfigMap for application configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: microapp-config
+  namespace: microapp
+  labels:
+    app.kubernetes.io/name: microapp
+    app.kubernetes.io/instance: production
+    app.kubernetes.io/component: config
+data:
+  NODE_ENV: "production"
+  PORT: "3000"
+  LOG_LEVEL: "info"
+  RATE_LIMIT_WINDOW_MS: "900000"
+  RATE_LIMIT_MAX_REQUESTS: "100"
+  HEALTH_CHECK_INTERVAL: "30000"
+  APP_NAME: "microapp-microservice"
+  APP_VERSION: "1.0.0"
+  ENABLE_METRICS: "true"
+  METRICS_PORT: "3000"
+  METRICS_PATH: "/metrics"
+  ALLOWED_ORIGINS: "https://yourdomain.com"
+---
+# Secret for sensitive configuration (base64 encoded)
+apiVersion: v1
+kind: Secret
+metadata:
+  name: microapp-secrets
+  namespace: microapp
+  labels:
+    app.kubernetes.io/name: microapp
+    app.kubernetes.io/instance: production
+    app.kubernetes.io/component: secret
+type: Opaque
+data:
+  # These should be base64 encoded actual values
+  # Example: echo -n "your-secret-value" | base64
+  DATABASE_PASSWORD: ""
+  API_KEY: ""
+  AZURE_CLIENT_SECRET: ""
+---
+# Deployment for the microservice
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: microapp-microservice
+  namespace: microapp
+  labels:
+    app.kubernetes.io/name: microapp
+    app.kubernetes.io/instance: production
+    app.kubernetes.io/version: "1.0.0"
+    app.kubernetes.io/component: microservice
+    app.kubernetes.io/part-of: microservices-platform
+    app.kubernetes.io/managed-by: kubernetes
+  annotations:
+    deployment.kubernetes.io/revision: "1"
+    description: "MicroApp microservice deployment"
+spec:
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: microapp
+      app.kubernetes.io/instance: production
+      app.kubernetes.io/component: microservice
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: microapp
+        app.kubernetes.io/instance: production
+        app.kubernetes.io/version: "1.0.0"
+        app.kubernetes.io/component: microservice
+        app.kubernetes.io/part-of: microservices-platform
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/metrics"
+        prometheus.io/port: "3000"
+        co.elastic.logs/enabled: "true"
+        co.elastic.logs/json.keys_under_root: "true"
+        co.elastic.logs/json.add_error_key: "true"
+    spec:
+      serviceAccountName: microapp-serviceaccount
+      automountServiceAccountToken: false  # Production security
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+        supplementalGroups: [1001]
+      containers:
+      - name: microapp-microservice
+        image: microappacr.azurecr.io/microapp-microservice:latest
+        imagePullPolicy: Always
+        ports:
+        - containerPort: 3000
+          name: http
+          protocol: TCP
+        env:
+        # Environment variables from ConfigMap
+        - name: NODE_ENV
+          valueFrom:
+            configMapKeyRef:
+              name: microapp-config
+              key: NODE_ENV
+        - name: PORT
+          valueFrom:
+            configMapKeyRef:
+              name: microapp-config
+              key: PORT
+        - name: LOG_LEVEL
+          valueFrom:
+            configMapKeyRef:
+              name: microapp-config
+              key: LOG_LEVEL
+        - name: APP_NAME
+          valueFrom:
+            configMapKeyRef:
+              name: microapp-config
+              key: APP_NAME
+        - name: APP_VERSION
+          valueFrom:
+            configMapKeyRef:
+              name: microapp-config
+              key: APP_VERSION
+        - name: ALLOWED_ORIGINS
+          valueFrom:
+            configMapKeyRef:
+              name: microapp-config
+              key: ALLOWED_ORIGINS
+        # Sensitive environment variables from Secret
+        - name: DATABASE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: microapp-secrets
+              key: DATABASE_PASSWORD
+              optional: true
+        - name: API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: microapp-secrets
+              key: API_KEY
+              optional: true
+        # Kubernetes metadata
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "200m"
+          limits:
+            memory: "1Gi"
+            cpu: "800m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 3000
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+          successThreshold: 1
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 3000
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+          successThreshold: 1
+        startupProbe:
+          httpGet:
+            path: /health
+            port: 3000
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 10
+          successThreshold: 1
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+            add:
+            - NET_BIND_SERVICE
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 1001
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: logs
+          mountPath: /app/logs
+        - name: cache
+          mountPath: /app/cache
+      volumes:
+      - name: tmp
+        emptyDir:
+          sizeLimit: 100Mi
+      - name: logs
+        emptyDir:
+          sizeLimit: 500Mi
+      - name: cache
+        emptyDir:
+          sizeLimit: 200Mi
+      nodeSelector:
+        kubernetes.io/os: linux
+      tolerations:
+      - key: "node.kubernetes.io/not-ready"
+        operator: "Exists"
+        effect: "NoExecute"
+        tolerationSeconds: 300
+      - key: "node.kubernetes.io/unreachable"
+        operator: "Exists"
+        effect: "NoExecute"
+        tolerationSeconds: 300
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app.kubernetes.io/name
+                  operator: In
+                  values:
+                  - microapp
+                - key: app.kubernetes.io/component
+                  operator: In
+                  values:
+                  - microservice
+              topologyKey: kubernetes.io/hostname

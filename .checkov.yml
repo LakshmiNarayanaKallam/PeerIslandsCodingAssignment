@@ -1,0 +1,72 @@
+# Checkov configuration file for Terraform security scanning
+# This file configures security checks and compliance rules
+
+# Framework configuration
+framework:
+  - terraform
+  - terraform_plan
+  - kubernetes
+  - dockerfile
+  - secrets
+
+# Check configuration
+check:
+  # Include specific security checks
+  - CKV_AZURE_*  # All Azure-specific checks
+  - CKV_K8S_*    # All Kubernetes checks
+  - CKV_DOCKER_* # All Docker checks
+
+# Skip certain checks if needed (be careful with this)
+skip-check:
+  # Skip checks that might not be applicable for development
+  # - CKV_AZURE_4   # Ensure that 'Secure transfer required' is set to 'Enabled'
+  # - CKV_AZURE_33  # Ensure Storage logging is enabled for Queue service for read, write and delete requests
+
+# Severity levels to report
+severity:
+  - CRITICAL
+  - HIGH
+  - MEDIUM
+  - LOW
+
+# Output configuration
+output:
+  - cli
+  - json
+  - sarif
+  - junitxml
+
+# Compact output for CI/CD
+compact: true
+
+# Quiet mode (reduce verbosity)
+quiet: false
+
+# Download external modules
+download-external-modules: true
+
+# External modules directory
+external-modules-download-path: .external_modules
+
+# Enable evaluation of variables
+evaluate-variables: true
+
+# Create a baseline to track improvements
+create-baseline: true
+
+# Baseline file path
+baseline: .checkov.baseline
+
+# Policy directories (if using custom policies)
+external-checks-dir:
+  - ./security-policies
+
+# Prisma Cloud configuration (if using Prisma Cloud)
+# prisma-api-url: https://api.prismacloud.io
+# bc-api-key: your-api-key
+
+# Git configuration for blame information
+enable-git-history: true
+
+# Include suppressed checks in output
+include-all-checkov-policies: true

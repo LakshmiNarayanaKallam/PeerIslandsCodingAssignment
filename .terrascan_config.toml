@@ -1,0 +1,111 @@
+# Terrascan configuration file for Terraform security scanning
+# This file configures infrastructure security analysis
+
+# Scan rules configuration
+rules:
+  # Skip specific rules if needed
+  skip-rules:
+    # Example: Skip rules that might not be applicable
+    # - AC_AZURE_0001
+    
+  # Include only specific rules (optional)
+  # include-rules:
+  #   - AC_AZURE_*
+  
+  # Rule severity levels
+  severity:
+    - HIGH
+    - MEDIUM
+    - LOW
+
+# Policy configuration
+policies:
+  # Policy type
+  policy-type:
+    - azure
+    - k8s
+    - docker
+
+  # Policy path (for custom policies)
+  policy-path:
+    - ./security-policies
+
+  # OPA policy path
+  opa-policy-path:
+    - ./opa-policies
+
+# Scan configuration
+scan:
+  # IaC types to scan
+  iac-type:
+    - terraform
+    - k8s
+    - dockerfile
+
+  # IaC version
+  iac-version: v14
+
+  # Cloud provider
+  cloud-provider:
+    - azure
+
+  # Remote type for modules
+  remote-type: git
+
+  # Remote URL for modules
+  remote-url: ""
+
+  # Config only mode
+  config-only: false
+
+  # Find vulnerabilities in images
+  find-vuln: false
+
+# Output configuration
+output:
+  # Output format
+  format: json
+  
+  # Output file
+  output-file: terrascan-results.json
+  
+  # Verbose output
+  verbose: false
+
+# Categories to scan
+categories:
+  - IAM
+  - ENCRYPTION
+  - NETWORKING
+  - LOGGING
+  - BACKUP
+  - MONITORING
+
+# Notification configuration
+notifications:
+  # Webhook configuration
+  webhook:
+    url: ""
+    token: ""
+
+  # Email configuration
+  email:
+    smtp-server: ""
+    smtp-port: 587
+    from: ""
+    to: []
+    subject: "Terrascan Security Report"
+
+# Server configuration (for server mode)
+server:
+  port: 9010
+  log-level: info
+  log-type: console
+
+# Cache configuration
+cache:
+  # Cache directory
+  cache-dir: ~/.terrascan
+
+  # TTL for cache (in hours)
+  ttl: 24

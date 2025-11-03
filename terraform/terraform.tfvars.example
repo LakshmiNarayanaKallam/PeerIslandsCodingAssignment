@@ -1,0 +1,23 @@
+# Example Terraform variables file
+# Copy this file to terraform.tfvars and update with your values
+
+# Basic configuration
+environment  = "dev"
+project_name = "microapp"
+location     = "East US"
+
+# Network configuration
+vnet_address_space          = ["10.0.0.0/16"]
+aks_subnet_address_prefix   = "10.0.1.0/24"
+
+# Security configuration
+admin_source_ip = "YOUR_PUBLIC_IP/32"  # Replace with your public IP
+
+# AKS configuration
+kubernetes_version      = "1.28.3"
+node_pool_vm_size      = "Standard_D2s_v3"
+node_pool_min_count    = 1
+node_pool_max_count    = 3
+enable_auto_scaling    = true
+enable_monitoring      = true
+enable_network_policy  = true

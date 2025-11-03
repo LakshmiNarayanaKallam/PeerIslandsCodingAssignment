@@ -1,0 +1,431 @@
+# Helm values for Prometheus installation
+# This configures the kube-prometheus-stack for comprehensive monitoring
+
+# Global configuration
+global:
+  resolve_timeout: 5m
+
+# Prometheus configuration
+prometheus:
+  prometheusSpec:
+    # Resource configuration - Production sizing
+    resources:
+      requests:
+        memory: "4Gi"
+        cpu: "2000m"
+      limits:
+        memory: "8Gi"
+        cpu: "4000m"
+    
+    # Storage configuration - Production grade
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: managed-premium
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 100Gi
+    
+    # Retention configuration - Production settings
+    retention: 90d
+    retentionSize: 90GB
+    
+    # Service monitor selector
+    serviceMonitorSelectorNilUsesHelmValues: false
+    serviceMonitorSelector: {}
+    serviceMonitorNamespaceSelector: {}
+    
+    # Rule selector
+    ruleSelectorNilUsesHelmValues: false
+    ruleSelector: {}
+    ruleNamespaceSelector: {}
+    
+    # Pod monitor selector
+    podMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelector: {}
+    podMonitorNamespaceSelector: {}
+    
+    # External labels
+    externalLabels:
+      cluster: "microapp-aks"
+      environment: "production"
+    
+    # Security context - Production hardening
+    securityContext:
+      fsGroup: 2000
+      runAsNonRoot: true
+      runAsUser: 1000
+    
+    # Alerting configuration
+    alerting:
+      alertmanagers:
+      - namespace: monitoring
+        name: kube-prometheus-stack-alertmanager
+        port: 9093
+        pathPrefix: "/"
+    
+    # Additional scrape configs
+    additionalScrapeConfigs:
+    - job_name: 'kubernetes-pods'
+      kubernetes_sd_configs:
+      - role: pod
+      relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+        action: keep
+        regex: true
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+        action: replace
+        target_label: __metrics_path__
+        regex: (.+)
+      - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+        action: replace
+        regex: ([^:]+)(?::\d+)?;(\d+)
+        replacement: $1:$2
+        target_label: __address__
+      - action: labelmap
+        regex: __meta_kubernetes_pod_label_(.+)
+      - source_labels: [__meta_kubernetes_namespace]
+        action: replace
+        target_label: kubernetes_namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        action: replace
+        target_label: kubernetes_pod_name
+
+# Grafana configuration
+grafana:
+  enabled: true
+  
+  # Admin credentials - Use secrets in production
+  adminPassword: "{{ .Values.grafana.adminPassword }}"  # Set via environment variables or Azure Key Vault
+  
+  # Resource configuration - Production sizing
+  resources:
+    requests:
+      memory: "1Gi"
+      cpu: "500m"
+    limits:
+      memory: "2Gi"
+      cpu: "1000m"
+  
+  # Persistence
+  persistence:
+    enabled: true
+    type: pvc
+    storageClassName: managed-premium
+    accessModes:
+      - ReadWriteOnce
+    size: 20Gi
+  
+  # Service configuration - Internal only for production
+  service:
+    type: ClusterIP
+    port: 80
+    targetPort: 3000
+    annotations:
+      service.beta.kubernetes.io/azure-load-balancer-health-probe-request-path: "/api/health"
+  
+  # Grafana configuration - Production hardened
+  grafana.ini:
+    server:
+      root_url: "https://grafana.microapp.internal"
+      serve_from_sub_path: true
+      protocol: https
+      cert_file: "/etc/ssl/certs/tls.crt"
+      cert_key: "/etc/ssl/private/tls.key"
+    security:
+      admin_user: admin
+      admin_password: "{{ .Values.grafana.adminPassword }}"
+      allow_embedding: false
+      cookie_secure: true
+      cookie_samesite: strict
+      strict_transport_security: true
+      content_type_protection: true
+      x_content_type_options: true
+      x_xss_protection: true
+    auth.anonymous:
+      enabled: false
+    auth:
+      disable_login_form: false
+      disable_signout_menu: false
+    log:
+      mode: console
+      level: warn
+    dashboards:
+      default_home_dashboard_path: "/var/lib/grafana/dashboards/default/overview.json"
+    alerting:
+      enabled: true
+      execute_alerts: true
+    unified_alerting:
+      enabled: true
+    users:
+      allow_sign_up: false
+      allow_org_create: false
+      auto_assign_org: true
+      auto_assign_org_role: Viewer
+  
+  # Data sources
+  datasources:
+    datasources.yaml:
+      apiVersion: 1
+      datasources:
+      - name: Prometheus
+        type: prometheus
+        url: http://kube-prometheus-stack-prometheus:9090
+        access: proxy
+        isDefault: true
+        editable: false
+      - name: AlertManager
+        type: alertmanager
+        url: http://kube-prometheus-stack-alertmanager:9093
+        access: proxy
+        editable: false
+  
+  # Dashboard providers
+  dashboardProviders:
+    dashboardproviders.yaml:
+      apiVersion: 1
+      providers:
+      - name: 'default'
+        orgId: 1
+        folder: ''
+        type: file
+        disableDeletion: false
+        editable: true
+        options:
+          path: /var/lib/grafana/dashboards/default
+      - name: 'kubernetes'
+        orgId: 1
+        folder: 'Kubernetes'
+        type: file
+        disableDeletion: false
+        editable: true
+        options:
+          path: /var/lib/grafana/dashboards/kubernetes
+      - name: 'application'
+        orgId: 1
+        folder: 'Application'
+        type: file
+        disableDeletion: false
+        editable: true
+        options:
+          path: /var/lib/grafana/dashboards/application
+  
+  # Pre-configured dashboards
+  dashboards:
+    default:
+      overview:
+        gnetId: 7249  # Kubernetes cluster monitoring dashboard
+        revision: 1
+        datasource: Prometheus
+      node-exporter:
+        gnetId: 1860  # Node Exporter Full dashboard
+        revision: 27
+        datasource: Prometheus
+    kubernetes:
+      kubernetes-cluster-monitoring:
+        gnetId: 315   # Kubernetes cluster monitoring
+        revision: 3
+        datasource: Prometheus
+      kubernetes-capacity-planning:
+        gnetId: 5228  # Kubernetes capacity planning
+        revision: 1
+        datasource: Prometheus
+    application:
+      nodejs-application-dashboard:
+        gnetId: 11159 # Node.js application dashboard
+        revision: 1
+        datasource: Prometheus
+
+# Alertmanager configuration
+alertmanager:
+  enabled: true
+  
+  alertmanagerSpec:
+    # Resource configuration - Production sizing
+    resources:
+      requests:
+        memory: "512Mi"
+        cpu: "200m"
+      limits:
+        memory: "1Gi"
+        cpu: "500m"
+    
+    # Storage configuration
+    storage:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: managed-premium
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 10Gi
+    
+    # Retention
+    retention: 720h  # 30 days
+    
+    # Security context - Production hardening
+    securityContext:
+      fsGroup: 2000
+      runAsNonRoot: true
+      runAsUser: 1000
+  
+  # Alertmanager configuration - Production settings
+  config:
+    global:
+      smtp_smarthost: '{{ .Values.alertmanager.smtpHost }}'
+      smtp_from: 'alerts@microapp.internal'
+      smtp_auth_username: '{{ .Values.alertmanager.smtpUsername }}'
+      smtp_auth_password: '{{ .Values.alertmanager.smtpPassword }}'
+      resolve_timeout: 5m
+    
+    # Templates
+    templates:
+    - '/etc/alertmanager/config/*.tmpl'
+    
+    # Route configuration - Production routing
+    route:
+      group_by: ['alertname', 'cluster', 'service', 'severity']
+      group_wait: 10s
+      group_interval: 5m
+      repeat_interval: 12h
+      receiver: 'default-receiver'
+      routes:
+      - match:
+          alertname: DeadMansSwitch
+        receiver: 'null'
+      - match:
+          severity: critical
+        receiver: 'critical-alerts'
+        group_wait: 10s
+        repeat_interval: 15m
+      - match:
+          severity: warning
+        receiver: 'warning-alerts'
+        group_wait: 30s
+        repeat_interval: 2h
+      - match:
+          severity: info
+        receiver: 'info-alerts'
+        group_wait: 5m
+        repeat_interval: 24h
+    
+    # Receivers - Production alert routing
+    receivers:
+    - name: 'null'
+    - name: 'default-receiver'
+      webhook_configs:
+      - url: '{{ .Values.alertmanager.webhookUrl }}'
+        send_resolved: true
+        http_config:
+          bearer_token: '{{ .Values.alertmanager.webhookToken }}'
+    - name: 'critical-alerts'
+      email_configs:
+      - to: '{{ .Values.alertmanager.criticalEmail }}'
+        subject: '[CRITICAL] Production Alert - {{ .GroupLabels.alertname }}'
+        body: |
+          {{ range .Alerts }}
+          🚨 CRITICAL ALERT 🚨
+          
+          Alert: {{ .Annotations.summary }}
+          Description: {{ .Annotations.description }}
+          Severity: {{ .Labels.severity }}
+          Service: {{ .Labels.service }}
+          Instance: {{ .Labels.instance }}
+          
+          Started: {{ .StartsAt }}
+          {{ if .EndsAt }}Ended: {{ .EndsAt }}{{ end }}
+          
+          Labels: {{ range .Labels.SortedPairs }}{{ .Name }}={{ .Value }} {{ end }}
+          {{ end }}
+      webhook_configs:
+      - url: '{{ .Values.alertmanager.webhookUrl }}/critical'
+        send_resolved: true
+        http_config:
+          bearer_token: '{{ .Values.alertmanager.webhookToken }}'
+    - name: 'warning-alerts'
+      email_configs:
+      - to: '{{ .Values.alertmanager.warningEmail }}'
+        subject: '[WARNING] Production Alert - {{ .GroupLabels.alertname }}'
+        body: |
+          {{ range .Alerts }}
+          ⚠️ WARNING ALERT ⚠️
+          
+          Alert: {{ .Annotations.summary }}
+          Description: {{ .Annotations.description }}
+          Severity: {{ .Labels.severity }}
+          Service: {{ .Labels.service }}
+          
+          Started: {{ .StartsAt }}
+          {{ if .EndsAt }}Ended: {{ .EndsAt }}{{ end }}
+          {{ end }}
+    - name: 'info-alerts'
+      webhook_configs:
+      - url: '{{ .Values.alertmanager.webhookUrl }}/info'
+        send_resolved: true
+        http_config:
+          bearer_token: '{{ .Values.alertmanager.webhookToken }}'
+
+# Node Exporter configuration
+nodeExporter:
+  enabled: true
+  
+# Kube State Metrics configuration
+kubeStateMetrics:
+  enabled: true
+
+# CoreDNS monitoring
+coreDns:
+  enabled: true
+
+# Kubelet monitoring
+kubelet:
+  enabled: true
+
+# API server monitoring
+kubeApiServer:
+  enabled: true
+
+# Controller manager monitoring
+kubeControllerManager:
+  enabled: true
+
+# Scheduler monitoring
+kubeScheduler:
+  enabled: true
+
+# Etcd monitoring
+kubeEtcd:
+  enabled: true
+
+# Proxy monitoring
+kubeProxy:
+  enabled: true
+
+# Default rules
+defaultRules:
+  create: true
+  rules:
+    alertmanager: true
+    etcd: true
+    general: true
+    k8s: true
+    kubeApiserver: true
+    kubeApiserverAvailability: true
+    kubeApiserverError: true
+    kubeApiserverSlos: true
+    kubelet: true
+    kubePrometheusGeneral: true
+    kubePrometheusNodeAlerting: true
+    kubePrometheusNodeRecording: true
+    kubernetesAbsent: true
+    kubernetesApps: true
+    kubernetesResources: true
+    kubernetesStorage: true
+    kubernetesSystem: true
+    kubeScheduler: true
+    kubeStateMetrics: true
+    network: true
+    node: true
+    prometheus: true
+    prometheusOperator: true

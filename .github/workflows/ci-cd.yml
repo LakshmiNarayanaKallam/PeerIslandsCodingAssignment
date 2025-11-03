@@ -1,0 +1,375 @@
+# CI/CD Pipeline for Microapp Microservice
+# This workflow builds, tests, scans, and deploys the application to AKS
+
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - 'application/**'
+      - 'k8s/**'
+      - '.github/workflows/**'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'application/**'
+      - 'k8s/**'
+      - '.github/workflows/**'
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to deploy to'
+        required: true
+        default: 'dev'
+        type: choice
+        options:
+          - dev
+          - staging
+          - prod
+
+env:
+  REGISTRY: ${{ vars.ACR_LOGIN_SERVER }}
+  IMAGE_NAME: microapp-microservice
+  
+jobs:
+  # Security and code quality checks
+  security-scan:
+    name: Security & Code Quality
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18'
+        cache: 'npm'
+        cache-dependency-path: application/package-lock.json
+    
+    - name: Install dependencies
+      working-directory: ./application
+      run: npm ci
+    
+    - name: Run ESLint
+      working-directory: ./application
+      run: npm run lint
+    
+    - name: Run security audit
+      working-directory: ./application
+      run: |
+        npm audit --audit-level moderate
+        npm audit fix --force || true
+    
+    - name: Install Checkov
+      run: pip install checkov
+    
+    - name: Run Checkov on Terraform
+      run: |
+        checkov -d ./terraform \
+          --output cli \
+          --output sarif \
+          --output-file-path ./checkov-results.sarif \
+          --download-external-modules \
+          --compact \
+          --hard-fail-on HIGH,CRITICAL
+    
+    - name: Run Checkov on Kubernetes manifests
+      run: |
+        checkov -d ./k8s \
+          --framework kubernetes \
+          --output cli \
+          --output sarif \
+          --output-file-path ./checkov-k8s-results.sarif \
+          --hard-fail-on HIGH,CRITICAL
+    
+    - name: Run Trivy filesystem scan
+      uses: aquasecurity/trivy-action@master
+      with:
+        scan-type: 'fs'
+        scan-ref: '.'
+        format: 'sarif'
+        output: 'trivy-results.sarif'
+    
+    - name: Upload Checkov SARIF to GitHub Security tab
+      uses: github/codeql-action/upload-sarif@v3
+      if: always()
+      with:
+        sarif_file: checkov-results.sarif
+        category: checkov-terraform
+    
+    - name: Upload Checkov K8s SARIF to GitHub Security tab
+      uses: github/codeql-action/upload-sarif@v3
+      if: always()
+      with:
+        sarif_file: checkov-k8s-results.sarif
+        category: checkov-kubernetes
+    
+    - name: Upload Trivy SARIF to GitHub Security tab
+      uses: github/codeql-action/upload-sarif@v3
+      if: always()
+      with:
+        sarif_file: trivy-results.sarif
+        category: trivy
+
+  # Run tests
+  test:
+    name: Run Tests
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18'
+        cache: 'npm'
+        cache-dependency-path: application/package-lock.json
+    
+    - name: Install dependencies
+      working-directory: ./application
+      run: npm ci
+    
+    - name: Run tests
+      working-directory: ./application
+      run: npm test -- --coverage
+    
+    - name: Upload coverage to Codecov
+      uses: codecov/codecov-action@v3
+      with:
+        directory: ./application/coverage
+        flags: unittests
+        name: codecov-umbrella
+
+  # Build and push Docker image
+  build:
+    name: Build & Push Image
+    runs-on: ubuntu-latest
+    needs: [security-scan, test]
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    
+    outputs:
+      image-tag: ${{ steps.meta.outputs.tags }}
+      image-digest: ${{ steps.build.outputs.digest }}
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Setup Docker Buildx
+      uses: docker/setup-buildx-action@v3
+    
+    - name: Login to Azure Container Registry
+      uses: azure/docker-login@v1
+      with:
+        login-server: ${{ env.REGISTRY }}
+        username: ${{ secrets.ACR_USERNAME }}
+        password: ${{ secrets.ACR_PASSWORD }}
+    
+    - name: Extract metadata
+      id: meta
+      uses: docker/metadata-action@v5
+      with:
+        images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        tags: |
+          type=ref,event=branch
+          type=ref,event=pr
+          type=sha,prefix={{branch}}-
+          type=raw,value=latest,enable={{is_default_branch}}
+        labels: |
+          org.opencontainers.image.title=${{ env.IMAGE_NAME }}
+          org.opencontainers.image.description=Microapp Microservice
+          org.opencontainers.image.vendor=Microapp
+    
+    - name: Build and push Docker image
+      id: build
+      uses: docker/build-push-action@v5
+      with:
+        context: ./application
+        file: ./application/Dockerfile
+        target: production
+        platforms: linux/amd64
+        push: true
+        tags: ${{ steps.meta.outputs.tags }}
+        labels: ${{ steps.meta.outputs.labels }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+        build-args: |
+          BUILD_DATE=${{ fromJSON(steps.meta.outputs.json).created }}
+          VCS_REF=${{ github.sha }}
+          VERSION=${{ fromJSON(steps.meta.outputs.json).version }}
+    
+    - name: Run Trivy vulnerability scanner
+      uses: aquasecurity/trivy-action@master
+      with:
+        image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+        format: 'sarif'
+        output: 'trivy-image-results.sarif'
+    
+    - name: Upload Trivy scan results to GitHub Security tab
+      uses: github/codeql-action/upload-sarif@v3
+      if: always()
+      with:
+        sarif_file: 'trivy-image-results.sarif'
+        category: trivy-image
+
+  # Deploy to AKS
+  deploy:
+    name: Deploy to AKS
+    runs-on: ubuntu-latest
+    needs: [build]
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    environment: 
+      name: ${{ github.event.inputs.environment || 'dev' }}
+      url: https://microapp.yourdomain.com
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Azure Login
+      uses: azure/login@v1
+      with:
+        creds: ${{ secrets.AZURE_CREDENTIALS }}
+    
+    - name: Set up kubectl
+      uses: azure/setup-kubectl@v3
+      with:
+        version: 'v1.28.3'
+    
+    - name: Get AKS credentials
+      run: |
+        az aks get-credentials \
+          --resource-group ${{ vars.AZURE_RESOURCE_GROUP }} \
+          --name ${{ vars.AKS_CLUSTER_NAME }}
+    
+    - name: Set up Helm
+      uses: azure/setup-helm@v3
+      with:
+        version: '3.12.0'
+    
+    - name: Deploy to AKS
+      run: |
+        # Validate manifests first
+        kubectl apply --dry-run=client -f k8s/deployment.yaml
+        kubectl apply --dry-run=client -f k8s/service.yaml
+        kubectl apply --dry-run=client -f k8s/monitoring.yaml
+        
+        # Update image tag in deployment
+        sed -i "s|image: .*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}|g" k8s/deployment.yaml
+        
+        # Apply Kubernetes manifests with rollback capability
+        kubectl apply -f k8s/deployment.yaml --record
+        kubectl apply -f k8s/service.yaml
+        kubectl apply -f k8s/monitoring.yaml
+        
+        # Wait for deployment to be ready with timeout
+        kubectl rollout status deployment/microapp-microservice -n microapp --timeout=600s
+        
+        # Verify deployment health
+        kubectl get pods -n microapp -l app.kubernetes.io/name=microapp
+        kubectl describe deployment/microapp-microservice -n microapp
+        
+        # Check HPA status
+        kubectl get hpa microapp-hpa -n microapp || echo "HPA not found"
+    
+    - name: Run smoke tests
+      run: |
+        # Get service endpoint
+        SERVICE_IP=$(kubectl get service microapp-service -n microapp -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+        if [ -z "$SERVICE_IP" ]; then
+          SERVICE_IP=$(kubectl get service microapp-service -n microapp -o jsonpath='{.spec.clusterIP}')
+        fi
+        
+        echo "Service IP: $SERVICE_IP"
+        
+        # Wait for service to be ready
+        sleep 60
+        
+        # Comprehensive health checks
+        echo "Running health checks..."
+        for i in {1..5}; do
+          echo "Health check attempt $i"
+          kubectl exec -n microapp deployment/microapp-microservice -- curl -f -m 10 http://localhost:3000/health
+          sleep 5
+        done
+        
+        # Test readiness endpoint
+        echo "Testing readiness endpoint..."
+        kubectl exec -n microapp deployment/microapp-microservice -- curl -f -m 10 http://localhost:3000/ready
+        
+        # Test metrics endpoint
+        echo "Testing metrics endpoint..."
+        kubectl exec -n microapp deployment/microapp-microservice -- curl -f -m 10 http://localhost:3000/metrics
+        
+        # Verify all pods are running
+        echo "Verifying pod status..."
+        READY_PODS=$(kubectl get pods -n microapp -l app.kubernetes.io/name=microapp --field-selector=status.phase=Running --no-headers | wc -l)
+        if [ "$READY_PODS" -lt 3 ]; then
+          echo "Error: Less than 3 pods are running"
+          exit 1
+        fi
+        
+        # Check resource usage
+        echo "Checking resource usage..."
+        kubectl top pods -n microapp --no-headers || echo "Metrics server not available"
+        
+        echo "All smoke tests passed!"
+    
+    - name: Create deployment summary
+      run: |
+        echo "## Production Deployment Summary" >> $GITHUB_STEP_SUMMARY
+        echo "- **Environment**: ${{ github.event.inputs.environment || 'production' }}" >> $GITHUB_STEP_SUMMARY
+        echo "- **Image**: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
+        echo "- **Cluster**: ${{ vars.AKS_CLUSTER_NAME }}" >> $GITHUB_STEP_SUMMARY
+        echo "- **Namespace**: microapp" >> $GITHUB_STEP_SUMMARY
+        echo "- **Deployment Time**: $(date)" >> $GITHUB_STEP_SUMMARY
+        echo "- **Replicas**: $(kubectl get deployment microapp-microservice -n microapp -o jsonpath='{.status.replicas}')" >> $GITHUB_STEP_SUMMARY
+        echo "- **Ready Replicas**: $(kubectl get deployment microapp-microservice -n microapp -o jsonpath='{.status.readyReplicas}')" >> $GITHUB_STEP_SUMMARY
+        
+        echo "### Pod Status" >> $GITHUB_STEP_SUMMARY
+        echo '```' >> $GITHUB_STEP_SUMMARY
+        kubectl get pods -n microapp -l app.kubernetes.io/name=microapp -o wide >> $GITHUB_STEP_SUMMARY
+        echo '```' >> $GITHUB_STEP_SUMMARY
+        
+        echo "### Service Status" >> $GITHUB_STEP_SUMMARY
+        echo '```' >> $GITHUB_STEP_SUMMARY
+        kubectl get service microapp-service -n microapp -o wide >> $GITHUB_STEP_SUMMARY
+        echo '```' >> $GITHUB_STEP_SUMMARY
+        
+        echo "### HPA Status" >> $GITHUB_STEP_SUMMARY
+        echo '```' >> $GITHUB_STEP_SUMMARY
+        kubectl get hpa microapp-hpa -n microapp >> $GITHUB_STEP_SUMMARY || echo "HPA not available" >> $GITHUB_STEP_SUMMARY
+        echo '```' >> $GITHUB_STEP_SUMMARY
+        
+        echo "### Recent Events" >> $GITHUB_STEP_SUMMARY
+        echo '```' >> $GITHUB_STEP_SUMMARY
+        kubectl get events -n microapp --sort-by='.lastTimestamp' | tail -10 >> $GITHUB_STEP_SUMMARY
+        echo '```' >> $GITHUB_STEP_SUMMARY
+
+  # Notify on deployment completion
+  notify:
+    name: Notify Deployment
+    runs-on: ubuntu-latest
+    needs: [deploy]
+    if: always()
+    
+    steps:
+    - name: Notify success
+      if: needs.deploy.result == 'success'
+      run: |
+        echo "✅ Deployment successful to ${{ github.event.inputs.environment || 'dev' }}"
+        # Add webhook notification here if needed
+    
+    - name: Notify failure
+      if: needs.deploy.result == 'failure'
+      run: |
+        echo "❌ Deployment failed to ${{ github.event.inputs.environment || 'dev' }}"
+        # Add webhook notification here if needed

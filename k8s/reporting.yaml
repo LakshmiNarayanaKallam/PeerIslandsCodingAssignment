@@ -1,0 +1,211 @@
+# CronJob for Daily Performance Reporting
+# This runs the daily report generation script every day at 8:00 AM UTC
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: microapp-daily-report
+  namespace: microapp
+  labels:
+    app.kubernetes.io/name: microapp
+    app.kubernetes.io/instance: production
+    app.kubernetes.io/component: reporting
+spec:
+  schedule: "0 8 * * *"  # Every day at 8:00 AM UTC
+  timeZone: "UTC"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 7
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: microapp
+        app.kubernetes.io/instance: production
+        app.kubernetes.io/component: reporting-job
+    spec:
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: microapp
+            app.kubernetes.io/instance: production
+            app.kubernetes.io/component: reporting-pod
+        spec:
+          serviceAccountName: microapp-reporting-sa
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+          - name: report-generator
+            image: microappacr.azurecr.io/microapp-reporter:latest
+            imagePullPolicy: Always
+            env:
+            - name: GRAFANA_URL
+              value: "http://grafana.monitoring.svc.cluster.local"
+            - name: GRAFANA_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-api-key
+                  key: api-key
+            - name: NAMESPACE
+              value: "microapp"
+            - name: EMAIL_TO
+              valueFrom:
+                configMapKeyRef:
+                  name: reporting-config
+                  key: email-to
+            - name: EMAIL_FROM
+              valueFrom:
+                configMapKeyRef:
+                  name: reporting-config
+                  key: email-from
+            - name: SMTP_SERVER
+              valueFrom:
+                configMapKeyRef:
+                  name: reporting-config
+                  key: smtp-server
+            resources:
+              requests:
+                memory: "128Mi"
+                cpu: "100m"
+              limits:
+                memory: "256Mi"
+                cpu: "200m"
+            securityContext:
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop:
+                - ALL
+              readOnlyRootFilesystem: true
+              runAsNonRoot: true
+              runAsUser: 1000
+            volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: reports
+              mountPath: /tmp/reports
+            - name: script
+              mountPath: /scripts
+              readOnly: true
+            command: ["/bin/bash"]
+            args: ["/scripts/daily-report.sh"]
+          volumes:
+          - name: tmp
+            emptyDir:
+              sizeLimit: 100Mi
+          - name: reports
+            emptyDir:
+              sizeLimit: 500Mi
+          - name: script
+            configMap:
+              name: reporting-scripts
+              defaultMode: 0755
+          nodeSelector:
+            kubernetes.io/os: linux
+---
+# ServiceAccount for reporting
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: microapp-reporting-sa
+  namespace: microapp
+  labels:
+    app.kubernetes.io/name: microapp
+    app.kubernetes.io/instance: production
+    app.kubernetes.io/component: reporting
+automountServiceAccountToken: true
+---
+# ClusterRole for reporting
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: microapp-reporting-role
+  labels:
+    app.kubernetes.io/name: microapp
+    app.kubernetes.io/instance: production
+    app.kubernetes.io/component: reporting
+rules:
+- apiGroups: [""]
+  resources: ["pods", "services", "events", "nodes"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["apps"]
+  resources: ["deployments"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["autoscaling"]
+  resources: ["horizontalpodautoscalers"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["metrics.k8s.io"]
+  resources: ["pods", "nodes"]
+  verbs: ["get", "list"]
+---
+# ClusterRoleBinding for reporting
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: microapp-reporting-binding
+  labels:
+    app.kubernetes.io/name: microapp
+    app.kubernetes.io/instance: production
+    app.kubernetes.io/component: reporting
+subjects:
+- kind: ServiceAccount
+  name: microapp-reporting-sa
+  namespace: microapp
+roleRef:
+  kind: ClusterRole
+  name: microapp-reporting-role
+  apiGroup: rbac.authorization.k8s.io
+---
+# ConfigMap for reporting configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: reporting-config
+  namespace: microapp
+  labels:
+    app.kubernetes.io/name: microapp
+    app.kubernetes.io/instance: production
+    app.kubernetes.io/component: reporting
+data:
+  email-to: "devops@microapp.internal"
+  email-from: "monitoring@microapp.internal"
+  smtp-server: "smtp.microapp.internal"
+---
+# ConfigMap for reporting scripts
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: reporting-scripts
+  namespace: microapp
+  labels:
+    app.kubernetes.io/name: microapp
+    app.kubernetes.io/instance: production
+    app.kubernetes.io/component: reporting
+data:
+  daily-report.sh: |
+    #!/bin/bash
+    # This should contain the content of the daily-report.sh script
+    # In production, build this into a container image instead
+    echo "Report generation placeholder - implement with proper script"
+    kubectl get pods -n microapp
+    kubectl get hpa -n microapp
+    kubectl get events -n microapp --sort-by='.lastTimestamp' | tail -10
+---
+# Secret placeholder for Grafana API key
+apiVersion: v1
+kind: Secret
+metadata:
+  name: grafana-api-key
+  namespace: microapp
+  labels:
+    app.kubernetes.io/name: microapp
+    app.kubernetes.io/instance: production
+    app.kubernetes.io/component: reporting
+type: Opaque
+data:
+  # Base64 encoded Grafana API key
+  # Generate with: echo -n "your-grafana-api-key" | base64
+  api-key: ""  # Set this in production
